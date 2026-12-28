@@ -213,19 +213,69 @@ struct MacShortcuts: MacControls {
         return events
     }
 
-    /// A short burst of pixel scrolls reads as one smooth trackpad-like scroll. It goes to the
-    /// window under the pointer, like a real wheel. Positive is up.
-    static func scroll(direction: Int, pixels: Int32 = 120, steps: Int = 8) throws {
-        let step = Int32(direction) * pixels / Int32(steps)
-        for index in 0..<steps {
+    /// A quadratic ease-out distributes the same pixel distance over a decelerating burst.
+    /// Round cumulative distance rather than individual deltas so no pixels are lost.
+    static func scrollDeltas(direction: Int, pixels: Int32 = 120, steps: Int = 14) -> [Int32] {
+        guard pixels > 0, steps > 0, direction == 1 || direction == -1 else { return [] }
+        var previous: Int32 = 0
+        return (1...steps).map { index in
+            let t = Double(index) / Double(steps)
+            let position = Int32((Double(pixels) * t * (2 - t)).rounded())
+            defer { previous = position }
+            return Int32(direction) * (position - previous)
+        }
+    }
+
+    /// Consecutive gestures act like a trackpad flick: rapid repeats travel farther,
+    /// while a pause or direction reversal restores fine-grained scrolling.
+    struct ScrollAcceleration {
+        private var lastDirection: Int?
+        private var lastTime: Double?
+        private var level = 1
+
+        mutating func multiplier(direction: Int, at time: Double) -> Int {
+            if lastDirection == direction, let lastTime, time >= lastTime, time - lastTime <= 0.8 {
+                level = min(level + 1, 5)
+            } else {
+                level = 1
+            }
+            lastDirection = direction
+            lastTime = time
+            return level
+        }
+    }
+
+    private static var scrollAcceleration = ScrollAcceleration()
+    private static var scrollDirection: Int?
+    private static var scrollGeneration: UInt64 = 0
+
+    /// A decelerating burst of pixel scrolls goes to the window under the pointer.
+    /// Positive is up. Reversing direction cancels outstanding events from the old direction.
+    static func scroll(direction: Int, pixels: Int32 = 120, steps: Int = 14) throws {
+        guard direction == 1 || direction == -1, pixels > 0, steps > 0 else { return }
+        let multiplier = scrollAcceleration.multiplier(direction: direction, at: ProcessInfo.processInfo.systemUptime)
+        // Lengthen fast bursts slightly to distribute the additional pixels smoothly.
+        let distance = Int32(clamping: Int64(pixels) * Int64(multiplier))
+        let deltas = scrollDeltas(direction: direction, pixels: distance, steps: steps + 3 * (multiplier - 1))
+        if scrollDirection != direction {
+            scrollDirection = direction
+            scrollGeneration &+= 1
+        }
+        let generation = scrollGeneration
+        for (index, step) in deltas.enumerated() where step != 0 {
             guard let event = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1,
                                       wheel1: step, wheel2: 0, wheel3: 0) else {
                 throw KinesisError(message: "macOS couldn't create the scroll")
             }
             event.setIntegerValueField(.scrollWheelEventIsContinuous, value: 1)
             event.setIntegerValueField(.eventSourceUserData, value: shortcutEventTag)
-            DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(12 * index)) {
+            if index == 0 {
                 event.post(tap: .cghidEventTap)
+            } else {
+                DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(12 * index)) {
+                    guard generation == Self.scrollGeneration else { return }
+                    event.post(tap: .cghidEventTap)
+                }
             }
         }
     }

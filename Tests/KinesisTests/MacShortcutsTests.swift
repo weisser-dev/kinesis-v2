@@ -70,3 +70,49 @@ import KinesisCore
     #expect(MacAction.scrollUp.scrollDirection == 1 && MacAction.scrollDown.scrollDirection == -1)
     #expect(MacAction.back.scrollDirection == nil)
 }
+
+@Test @MainActor func scrollCurveDeceleratesWithoutLosingDistance() {
+    let up = MacShortcuts.scrollDeltas(direction: 1)
+    let down = MacShortcuts.scrollDeltas(direction: -1)
+    #expect(up.count == 14)
+    #expect(up.reduce(0, +) == 120)
+    #expect(down.reduce(0, +) == -120)
+    #expect(down == up.map { -$0 })
+    #expect(up.allSatisfy { $0 > 0 })
+    #expect(zip(up, up.dropFirst()).allSatisfy { $0.0 >= $0.1 })
+    #expect(up[0] > up[up.count - 1])
+}
+
+@Test @MainActor func scrollCurveRoundsCumulativeDistanceAndHandlesEmptyInput() {
+    #expect(MacShortcuts.scrollDeltas(direction: 1, pixels: 7, steps: 14).reduce(0, +) == 7)
+    #expect(MacShortcuts.scrollDeltas(direction: -1, pixels: 121, steps: 14).reduce(0, +) == -121)
+    #expect(MacShortcuts.scrollDeltas(direction: 1, pixels: 120, steps: 1) == [120])
+    #expect(MacShortcuts.scrollDeltas(direction: 0).isEmpty)
+    #expect(MacShortcuts.scrollDeltas(direction: 1, pixels: 0).isEmpty)
+    #expect(MacShortcuts.scrollDeltas(direction: 1, steps: 0).isEmpty)
+}
+
+@Test @MainActor func scrollAccelerationBuildsCapsAndResets() {
+    var acceleration = MacShortcuts.ScrollAcceleration()
+    #expect(acceleration.multiplier(direction: -1, at: 1) == 1)
+    #expect(acceleration.multiplier(direction: -1, at: 1.4) == 2)
+    #expect(acceleration.multiplier(direction: -1, at: 1.8) == 3)
+    #expect(acceleration.multiplier(direction: -1, at: 2.2) == 4)
+    #expect(acceleration.multiplier(direction: -1, at: 2.6) == 5)
+    #expect(acceleration.multiplier(direction: -1, at: 3) == 5)
+    #expect(acceleration.multiplier(direction: 1, at: 3.3) == 1)
+    #expect(acceleration.multiplier(direction: 1, at: 3.7) == 2)
+    #expect(acceleration.multiplier(direction: 1, at: 4.6) == 1)
+    #expect(acceleration.multiplier(direction: 1, at: 4.5) == 1)
+}
+
+@Test @MainActor func acceleratedScrollStillPreservesDistanceAndDirection() {
+    for multiplier in 1...5 {
+        let distance = Int32(120 * multiplier)
+        let steps = 14 + 3 * (multiplier - 1)
+        let down = MacShortcuts.scrollDeltas(direction: -1, pixels: distance, steps: steps)
+        #expect(down.reduce(0, +) == -distance)
+        #expect(down.allSatisfy { $0 <= 0 })
+        #expect(zip(down, down.dropFirst()).allSatisfy { $0.0 <= $0.1 })
+    }
+}
